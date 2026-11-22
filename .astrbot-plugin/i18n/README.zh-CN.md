@@ -1,6 +1,6 @@
 # AstrBot Seedream 5.5适配器
 
-AstrBot插件，使用Seedream 5.5，通过火山引擎API支持文生图和图片编辑，保持极简提示词和合理默认值
+AstrBot插件，使用Seedream 5.5，通过火山引擎API支持文生图和图片编辑，保持极简提示词和合理默认值，支持火山方舟Agent Plan
 
 需要在插件配置中填写API密钥，或通过环境变量`VOLCENGINE_API_KEY`提供
 

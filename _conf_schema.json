@@ -3,13 +3,13 @@
     "description": "VOLCENGINE_API_KEY",
     "type": "string",
     "secret": true,
-    "hint": "Enter the API key here, or leave empty to read the VOLCENGINE_API_KEY environment variable."
+    "hint": "For Agent Plan, use the dedicated API key from your subscription. Enter the key here or leave this field empty to use environment variable VOLCENGINE_API_KEY."
   },
   "base_url": {
     "description": "Volcengine API base URL",
     "type": "string",
     "default": "https://ark.cn-beijing.volces.com/api/v3/images/generations",
-    "hint": "Full Seedream image generation endpoint, including /api/v3/images/generations. The plugin uses this address as-is for both text generation and edits. Reload the plugin after changes."
+    "hint": "For Agent Plan, enter `https://ark.cn-beijing.volces.com/api/plan/v3/images/generations`. For standard Ark access, use the default endpoint. Both image generation and editing use this full address. Save and reload the plugin after changes."
   },
   "timeout_seconds": {
     "description": "API request timeout in seconds",

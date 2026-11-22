@@ -2,7 +2,7 @@
 
 # Seedream 5.5 Image Generation Adapter for AstrBot Agents
 
-An AstrBot plugin for generating and editing images via Seedream 5.5 through the Volcengine API. Designed with minimal prompts and reasonable defaults.
+An AstrBot plugin for generating and editing images via Seedream 5.5 through the Volcengine API. Designed with minimal prompts and reasonable defaults. Supports Volcengine Agent Plan.
 
 Requires an API key in the plugin settings or the `VOLCENGINE_API_KEY` environment variable.
 

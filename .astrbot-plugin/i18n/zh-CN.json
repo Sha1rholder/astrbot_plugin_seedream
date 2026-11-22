@@ -2,16 +2,16 @@
   "metadata": {
     "display_name": "Seedream图像生成",
     "short_desc": "让AstrBot agents能使用Seedream 5.5生成和编辑图像",
-    "desc": "让AstrBot agents能使用Seedream 5.5生成和编辑图像。具有极简系统提示词、完善的错误处理以及产物持久化能力"
+    "desc": "让AstrBot agents能使用Seedream 5.5生成和编辑图像。接入火山方舟Agent Plan时，请在插件配置中填写套餐专属API密钥和完整生图地址。具有极简系统提示词、完善的错误处理以及产物持久化能力"
   },
   "config": {
     "api_key": {
       "description": "VOLCENGINE_API_KEY",
-      "hint": "在此填写API密钥，留空时读取环境变量VOLCENGINE_API_KEY"
+      "hint": "使用Agent Plan时，请填写套餐专属API密钥。留空时读取环境变量VOLCENGINE_API_KEY"
     },
     "base_url": {
       "description": "Seedream完整API地址",
-      "hint": "填写完整生图接口地址，默认<https://ark.cn-beijing.volces.com/api/v3/images/generations>，尚不支持。文生图和编辑均直接使用该地址，修改后请重载插件"
+      "hint": "使用Agent Plan时，填写`https://ark.cn-beijing.volces.com/api/plan/v3/images/generations`。使用普通火山方舟API时选择默认地址。文生图和编辑均使用此完整地址，保存后请重载插件"
     },
     "timeout_seconds": {
       "description": "API请求超时时间（秒）",
