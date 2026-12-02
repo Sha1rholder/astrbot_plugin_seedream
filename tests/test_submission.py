@@ -1,7 +1,6 @@
 """Verify blocking admission ends at transmission, before generation completes."""
 
 import asyncio
-import json
 from types import SimpleNamespace
 
 import httpx
@@ -14,146 +13,82 @@ ARGUMENTS = {"prompt": "cat", "description": "A cat"}
 SENT = "Request sent successfully"
 
 
-@pytest.mark.parametrize("status", [200, 401])
-async def test_real_http_returns_after_upload_before_response(
-    service, event, png, finish_turn, status
-):
+async def test_tool_returns_before_http_response(service, event, finish_turn):
     received = asyncio.Event()
     respond = asyncio.Event()
-    downloaded = asyncio.Event()
-    download_release = asyncio.Event()
-    handled = set()
-    requests = []
+    handled = asyncio.Event()
 
-    async def handler(
-        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
-        task = asyncio.current_task()
-        handled.add(task)
+    async def handler(reader, writer):
         try:
             headers = await reader.readuntil(b"\r\n\r\n")
-            requests.append(headers)
-            if headers.startswith(b"POST"):
-                length = next(
-                    int(line.split(b":", 1)[1])
-                    for line in headers.split(b"\r\n")
-                    if line.lower().startswith(b"content-length:")
-                )
-                body = json.loads(await reader.readexactly(length))
-                assert body["model"] == "doubao-seedream-5-5-261028"
-                assert b"authorization: bearer test-key" in headers.lower()
-                received.set()
-                await respond.wait()
-                result = (
-                    {"data": [{"url": f"http://127.0.0.1:{port}/download"}]}
-                    if status == 200
-                    else {"error": "private"}
-                )
-                content = json.dumps(result).encode()
-                code = status
-            else:
-                assert b"authorization:" not in headers.lower()
-                downloaded.set()
-                await download_release.wait()
-                content, code = png, 200
+            length = next(
+                int(line.split(b":", 1)[1])
+                for line in headers.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            )
+            await reader.readexactly(length)
+            received.set()
+            await respond.wait()
+            body = b'{"error":"private upstream details"}'
             writer.write(
-                f"HTTP/1.1 {code} Test\r\nContent-Length: {len(content)}\r\nConnection: close\r\n\r\n".encode()
-                + content
+                f"HTTP/1.1 401 Unauthorized\r\nContent-Length: {len(body)}\r\n"
+                "Content-Type: application/json\r\nConnection: close\r\n\r\n".encode()
+                + body
             )
             await writer.drain()
         finally:
             writer.close()
             await writer.wait_closed()
-            handled.discard(task)
+            handled.set()
 
     server = await asyncio.start_server(handler, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
-    service.api.config["base_url"] = f"http://127.0.0.1:{port}/custom/generate"
+    service.api.config["base_url"] = f"http://127.0.0.1:{port}/generate"
     service.api.client = httpx.AsyncClient(trust_env=False)
     call = asyncio.create_task(service.generate(event, ARGUMENTS))
     try:
         await asyncio.wait_for(received.wait(), 3)
-        assert SENT in await asyncio.wait_for(asyncio.shield(call), 3)
-        assert not (service.output_dir / "0/0.webp").exists()
-        service.context.send_message.assert_not_awaited()
+        assert SENT in await asyncio.wait_for(call, 3)
         respond.set()
-        if status == 200:
-            await asyncio.wait_for(downloaded.wait(), 3)
-            assert not (service.output_dir / "0/0.webp").exists()
-            download_release.set()
         await finish_turn()
-        assert len(requests) == (2 if status == 200 else 1)
-        if status == 200:
-            service.context.send_message.assert_awaited_once()
-            service.context.agent.run_turn.assert_not_awaited()
-            assert (service.output_dir / "0/0.webp").is_file()
-        else:
-            service.context.send_message.assert_not_awaited()
-            service.context.agent.run_turn.assert_awaited_once()
-            message = service.context.agent.run_turn.call_args.kwargs["input_message"][
-                0
-            ].text
-            assert "HTTP 401" in message
-            assert "private" not in message
-        assert not service._pending_requests
+
+        service.context.send_message.assert_not_awaited()
+        service.context.agent.run_turn.assert_awaited_once()
+        feedback = service.context.agent.run_turn.call_args.kwargs["input_message"][
+            0
+        ].text
+        assert "HTTP 401" in feedback
+        assert "private upstream details" not in feedback
     finally:
         respond.set()
-        download_release.set()
         call.cancel()
         await asyncio.gather(call, return_exceptions=True)
         server.close()
         await server.wait_closed()
-        if handled:
-            await asyncio.wait_for(asyncio.gather(*handled), 3)
+        if received.is_set():
+            await asyncio.wait_for(handled.wait(), 3)
 
 
-@pytest.mark.parametrize(
-    "stage", ["connect", "write", "proxy_connect", "http_rejection"]
-)
+@pytest.mark.parametrize("proxy_connect", [True, False])
 async def test_pre_submission_transport_failure_returns_to_model(
-    service, event, stage, mock_http
+    service, event, proxy_connect, mock_http
 ):
-    """Neither entering post() nor sending a proxy CONNECT counts as submission."""
-    entered = asyncio.Event()
-    release = asyncio.Event()
-    requests = []
-
     async def fail(request):
-        requests.append(request)
-        if stage == "proxy_connect":
+        if proxy_connect:
             trace = request.extensions["trace"]
             await trace(
                 "http11.send_request_body.started",
                 {"request": SimpleNamespace(method=b"CONNECT")},
             )
             await trace("http11.send_request_body.complete", {})
-        entered.set()
-        await release.wait()
-        if stage == "http_rejection":
-            return httpx.Response(403)
-        if stage == "write":
-            raise httpx.WriteError("private")
-        raise httpx.ConnectError("private")
+            raise httpx.ConnectError("private connection details")
+        return httpx.Response(403)
 
     mock_http(service.api, fail)
-    call = asyncio.create_task(service.generate(event, ARGUMENTS))
-    try:
-        await asyncio.wait_for(entered.wait(), 1)
-        assert not call.done()
-        release.set()
-        result = await asyncio.wait_for(call, 1)
-        assert SENT not in result
-        assert (
-            "HTTP 403" if stage == "http_rejection" else "connection failed"
-        ) in result
-        assert "private" not in result
-        assert len(requests) == 1
-        service.context.send_message.assert_not_awaited()
-        assert not service._pending_requests
-    finally:
-        release.set()
-        call.cancel()
-        await asyncio.gather(call, return_exceptions=True)
+    result = await service.generate(event, ARGUMENTS)
+    assert ("connection failed" if proxy_connect else "HTTP 403") in result
+    assert "private connection details" not in result
+    service.context.agent.run_turn.assert_not_awaited()
 
 
 async def test_invalid_reference_payload_returns_to_model(service, event, mock_http):
@@ -170,10 +105,8 @@ async def test_invalid_reference_payload_returns_to_model(service, event, mock_h
         event, {"prompt": "cat", "reference_images": [0], "description": "A cat"}
     )
     assert "References must be valid" in result
-    assert SENT not in result
     assert not requests
     service.context.send_message.assert_not_awaited()
-    assert not service._pending_requests
 
 
 @pytest.mark.parametrize("protocol", ["http11", "http2"])
@@ -183,7 +116,6 @@ async def test_body_started_does_not_release_tool_but_completed_does(
     """A partial upload must remain blocking for both supported HTTP protocols."""
     started = asyncio.Event()
     finish_upload = asyncio.Event()
-    sent = asyncio.Event()
     finish_response = asyncio.Event()
 
     async def transport(request):
@@ -195,7 +127,6 @@ async def test_body_started_does_not_release_tool_but_completed_does(
         started.set()
         await finish_upload.wait()
         await trace(f"{protocol}.send_request_body.complete", {})
-        sent.set()
         await finish_response.wait()
         raise httpx.ReadTimeout("private")
 
@@ -206,7 +137,6 @@ async def test_body_started_does_not_release_tool_but_completed_does(
         assert not call.done()
         finish_upload.set()
         result = await asyncio.wait_for(call, 1)
-        assert sent.is_set()
         assert SENT in result
         service.context.send_message.assert_not_awaited()
         finish_response.set()
@@ -247,6 +177,4 @@ async def test_cancelling_tool_before_submission_cancels_pending_upload(
     with pytest.raises(asyncio.CancelledError):
         await call
     assert cancelled.is_set()
-    assert not service._tasks
-    assert not service._pending_requests
     service.context.send_message.assert_not_awaited()

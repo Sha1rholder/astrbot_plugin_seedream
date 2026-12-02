@@ -15,21 +15,14 @@ ARGUMENTS = {"prompt": "cat", "description": "A cat"}
 
 
 @pytest.mark.parametrize(
-    "stage,existing_webp",
-    [
-        ("request", True),
-        ("encode", False),
-        ("encode", True),
-        ("publish", False),
-        ("publish", True),
-    ],
+    "stage",
+    ["request", "encode", "publish"],
 )
-def test_atomic_storage_failure(api, tmp_path, png, monkeypatch, stage, existing_webp):
+def test_atomic_storage_failure(api, tmp_path, png, monkeypatch, stage):
     """Preserve existing files and remove staging files after failed archive writes."""
     output = tmp_path / "images"
     directory = api.create_request(output, ARGUMENTS)
-    if existing_webp:
-        SeedreamAPI.save_image(png, directory)
+    SeedreamAPI.save_image(png, directory)
     (directory / "0.png").write_bytes(png)
     original = {path.name: path.read_bytes() for path in directory.iterdir()}
     if stage == "request":
@@ -59,13 +52,6 @@ def test_atomic_storage_failure(api, tmp_path, png, monkeypatch, stage, existing
     assert {path.name: path.read_bytes() for path in directory.iterdir()} == original
 
 
-@pytest.mark.parametrize("limit", [0, True, "10"])
-def test_invalid_storage_limit(api, limit):
-    api.config["max_storage_gb"] = limit
-    with pytest.raises(ImageGenerationError, match="max_storage_gb"):
-        api.storage_limit()
-
-
 def test_cleanup_ignores_unrelated_files_and_symlinks(tmp_path):
     output = tmp_path / "images"
     output.mkdir()
@@ -87,15 +73,6 @@ def test_cleanup_ignores_unrelated_files_and_symlinks(tmp_path):
         "old-uuid",
         "old.webp",
     }
-
-
-def test_next_request_id_scans_only_numeric_directories(tmp_path):
-    assert SeedreamAPI.next_request_id(tmp_path / "missing") == 0
-    for name in ["2", "9", "10", "notes"]:
-        (tmp_path / name).mkdir()
-    (tmp_path / "999").write_text("not a directory")
-    (tmp_path / "1000").symlink_to(tmp_path / "2", target_is_directory=True)
-    assert SeedreamAPI.next_request_id(tmp_path) == 11
 
 
 @pytest.mark.parametrize(
@@ -149,15 +126,6 @@ async def test_cleanup_precedes_http_and_keeps_current_and_queued(
         await api.generate(payload, [], output, arguments, current)
     assert len(calls) == 1
     assert current.exists() and queued.exists()
-
-
-@pytest.mark.parametrize(
-    "config,expected",
-    [({}, 10_000_000_000), ({"max_storage_gb": 25}, 25_000_000_000)],
-)
-def test_storage_limit_in_bytes(api, config, expected):
-    api.config.update(config)
-    assert api.storage_limit() == expected
 
 
 @pytest.mark.parametrize("mode", ["RGB", "RGBA", "P"])

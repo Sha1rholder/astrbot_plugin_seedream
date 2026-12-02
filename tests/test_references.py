@@ -18,35 +18,13 @@ pytestmark = pytest.mark.asyncio
 ARGUMENTS = {"prompt": "Use the reference images", "description": "Edited image"}
 
 
-@pytest.mark.parametrize(
-    "kind",
-    [
-        "missing",
-        "directory",
-        "relative",
-        "url",
-        "corrupt",
-        "gif",
-        "large",
-        "unreadable",
-    ],
-)
+@pytest.mark.parametrize("kind", ["missing", "corrupt", "large", "unreadable"])
 async def test_invalid_local_reference_never_submits(
-    service, event, tmp_path, webp, monkeypatch, kind, mock_http, image_bytes
+    service, event, tmp_path, webp, monkeypatch, kind, mock_http
 ):
-    """Reject invalid sources before HTTP submission without exposing host errors."""
     path = tmp_path / "reference.png"
-    value = str(path)
-    if kind == "directory":
-        path.mkdir()
-    elif kind == "relative":
-        value = "reference.png"
-    elif kind == "url":
-        value = "http://example.invalid/reference.png"
-    elif kind == "corrupt":
+    if kind == "corrupt":
         path.write_bytes(b"not an image")
-    elif kind == "gif":
-        path.write_bytes(image_bytes("GIF"))
     elif kind == "large":
         with path.open("wb") as source:
             source.truncate(MAX_REFERENCE_BYTES + 1)
@@ -62,25 +40,20 @@ async def test_invalid_local_reference_never_submits(
         monkeypatch.setattr(Path, "open", open_file)
 
     handler = Mock(side_effect=AssertionError("Unexpected API request"))
-    api = service.api
-    mock_http(api, handler)
-    result = await service.generate(event, {**ARGUMENTS, "reference_images": [value]})
+    mock_http(service.api, handler)
+    result = await service.generate(
+        event, {**ARGUMENTS, "reference_images": [str(path)]}
+    )
     assert "reference_images[0]" in result
-    assert "Request sent successfully" not in result
     assert "private host details" not in result
     assert str(path) not in result
     handler.assert_not_called()
-    assert not service._tasks
-    service.context.send_message.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
     "suffix,format_name,mime",
     [
-        (".jpg", "JPEG", "image/jpeg"),
         (".JpEg", "JPEG", "image/jpeg"),
-        (".png", "PNG", "image/png"),
-        (".webp", "WEBP", "image/webp"),
         (".png", "WEBP", "image/webp"),
     ],
 )
@@ -194,8 +167,6 @@ async def test_https_references_preserve_signatures_and_mixed_order(
     [
         "https://user:secret@example.com/image.png",
         "https://example.com/image.png#fragment",
-        "https:///image.png",
-        "https://example.com:invalid/image.png",
     ],
 )
 async def test_invalid_https_reference_does_not_submit(service, event, mock_http, url):

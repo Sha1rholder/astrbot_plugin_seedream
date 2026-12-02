@@ -2,7 +2,7 @@ name: astrbot_plugin_seedream
 display_name: Seedream Image Generation
 short_desc: Enable AstrBot agents to generate and edit images with Seedream 5.5.
 desc: Enable AstrBot agents to generate and edit images with Seedream 5.5. To use Volcengine Agent Plan, enter its dedicated API key and full image generation endpoint in the plugin settings. Features minimal system prompts, comprehensive error handling, and persistent storage for generated outputs.
-version: 0.2.0
+version: 0.2.1
 author: Sha1rholder
 repo: https://github.com/Sha1rholder/astrbot_plugin_seedream
 astrbot_version: ">=4.30.0"
