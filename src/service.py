@@ -13,7 +13,6 @@ import httpx
 from astrbot.api.event import AstrMessageEvent, MessageEventResult
 from astrbot.api.message_components import Image as MessageImage
 from astrbot.api.message_components import Plain, Reply
-from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context
 from astrbot.core.agent.input import PlainInput
 
@@ -49,9 +48,6 @@ class ImageService:
         self.instructions_tool = InstructionsTool(self)
         generation_tool = GenerateImageTool(self)
 
-        self.system_hint = (
-            Path(__file__).with_name("injection.md").read_text(encoding="utf-8").strip()
-        )
         self.logger = logger
         self.output_dir = data_dir / "images"
         self.requests_dir = data_dir / "requests"
@@ -140,12 +136,11 @@ class ImageService:
             )
         return MessageImage.fromBytes(raw)
 
-    def add_image_hint(self, event: AstrMessageEvent, req: ProviderRequest) -> None:
-        """Append the hint once and track foreground pipeline completion.
+    def track_turn_completion(self, event: AstrMessageEvent) -> None:
+        """Track the pipeline task so results can be delivered when it ends.
 
         Args:
             event: Event owning the current foreground turn.
-            req: Provider request receiving the hint.
         """
         if event not in self._turn_finished:
             finished = self._turn_finished.setdefault(event, asyncio.Event())
@@ -155,8 +150,6 @@ class ImageService:
             owner = asyncio.current_task()
             if owner is not None:
                 owner.add_done_callback(lambda _task: finished.set())
-        if self.system_hint not in req.system_prompt:
-            req.system_prompt += "\n" + self.system_hint
 
     async def mark_agent_finished(self, event: AstrMessageEvent) -> None:
         """Record completion without releasing unsent final text.

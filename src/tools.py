@@ -15,7 +15,7 @@ from .generate import INPUT_SCHEMA, ImageGenerationError
 if TYPE_CHECKING:
     from .service import ImageService
 
-INSTRUCTIONS_TOOL_DESCRIPTION = "Check API key configuration, then read image generation instructions, local reference paths, HTTPS image URLs and available attachment indices."
+INSTRUCTIONS_TOOL_DESCRIPTION = "Use `get_seedream_image_generate_instructions` to learn how to generate or edit an image with Seedream 5.5."
 
 
 class InstructionsTool(FunctionTool[AstrAgentContext]):

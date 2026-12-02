@@ -105,7 +105,6 @@ async def test_plugins_coexist_with_independent_tools_and_storage(
         assert len(names) == len(set(names)) == 5
         assert seedream.service.output_dir != other.service.output_dir
         assert seedream.service.requests_dir != other.service.requests_dir
-        assert seedream.service.system_hint != other.service.system_hint
     finally:
         await seedream.terminate()
         await other.terminate()
@@ -156,21 +155,15 @@ async def test_cleanup_protects_pending_delivery(
 
 
 @pytest.mark.asyncio
-async def test_hint_is_idempotent_and_unconditional(plugin, service, event):
-    """Verify the hint is added once even with missing or disabled tools."""
-    tools = list(service.context.add_llm_tools.call_args.args)
-    req = ProviderRequest(system_prompt="Original persona", func_tool=ToolSet(tools))
-    await plugin.add_image_hint(event, req)
-    await plugin.add_image_hint(event, req)
-    assert req.system_prompt == "Original persona\n" + service.system_hint
-    for restricted in (None, ToolSet(tools[:1])):
-        req = ProviderRequest(system_prompt="Original persona", func_tool=restricted)
-        await plugin.add_image_hint(event, req)
-        assert req.system_prompt == "Original persona\n" + service.system_hint
-    tools[0].active = False
-    req = ProviderRequest(system_prompt="Original persona", func_tool=ToolSet(tools))
-    await plugin.add_image_hint(event, req)
-    assert req.system_prompt == "Original persona\n" + service.system_hint
+async def test_guidance_is_in_help_tool_description(plugin, service, event):
+    """Expose guidance through the tool descriptor and preserve the system prompt."""
+    req = ProviderRequest(system_prompt="Original persona", func_tool=None)
+    await plugin.track_turn_completion(event, req)
+    assert req.system_prompt == "Original persona"
+    assert (
+        "Use `get_seedream_image_generate_instructions` to learn how to generate or edit an image with Seedream 5.5."
+        in service.instructions_tool.description
+    )
 
 
 def test_reference_order_and_instructions(service, event):
@@ -586,8 +579,8 @@ async def test_pipeline_completion_releases_without_final_message(
     service.api.generate = AsyncMock(return_value=[])
 
     async def pipeline():
-        await plugin.add_image_hint(event, ProviderRequest())
-        assert "Image generation request submitted" in await service.generate(
+        await plugin.track_turn_completion(event, ProviderRequest())
+        assert "Request sent successfully" in await service.generate(
             event,
             ARGUMENTS,
         )

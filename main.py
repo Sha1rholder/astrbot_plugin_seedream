@@ -52,16 +52,16 @@ class SeedreamPlugin(Star):
         yield event.plain_result(self.service.instructions(event))
 
     @filter.on_llm_request()
-    async def add_image_hint(
-        self, event: AstrMessageEvent, req: ProviderRequest
+    async def track_turn_completion(
+        self, event: AstrMessageEvent, _req: ProviderRequest
     ) -> None:
-        """Append Seedream tool guidance to the current LLM request.
+        """Track the foreground task for deferred image delivery.
 
         Args:
             event: Original message event.
-            req: Provider request being prepared.
+            _req: Provider request supplied by AstrBot.
         """
-        self.service.add_image_hint(event, req)
+        self.service.track_turn_completion(event)
 
     @filter.on_agent_done()
     async def mark_agent_finished(
