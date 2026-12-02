@@ -69,7 +69,7 @@ async def test_allowed_chats_keep_existing_tool_behavior(
         if tool.name.startswith("get_"):
             assert service.instructions_tool.guide in result
         else:
-            assert "Image generation request submitted" in result
+            assert "Request sent successfully" in result
     await finish_turn()
     service.api.generate.assert_awaited_once()
 

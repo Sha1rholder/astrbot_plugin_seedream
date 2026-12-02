@@ -66,7 +66,7 @@ async def test_invalid_local_reference_never_submits(
     mock_http(api, handler)
     result = await service.generate(event, {**ARGUMENTS, "reference_images": [value]})
     assert "reference_images[0]" in result
-    assert "Image generation request submitted" not in result
+    assert "Request sent successfully" not in result
     assert "private host details" not in result
     assert str(path) not in result
     handler.assert_not_called()
@@ -140,7 +140,7 @@ async def test_mixed_reference_order_and_snapshot(
         task = asyncio.create_task(service.generate(event, arguments))
         await asyncio.wait_for(loaded.wait(), 5)
         path.unlink()
-    assert "Image generation request submitted" in await asyncio.wait_for(task, 5)
+    assert "Request sent successfully" in await asyncio.wait_for(task, 5)
     await finish_turn()
     assert len(requests) == 2
     assert (
@@ -180,7 +180,7 @@ async def test_https_references_preserve_signatures_and_mixed_order(
     mock_http(service.api, respond)
     arguments = {**ARGUMENTS, "reference_images": [url, 0, str(path)]}
     result = await service.generate(event, arguments)
-    assert "Image generation request submitted" in result
+    assert "Request sent successfully" in result
     await finish_turn()
     assert len(requests) == 2
     assert (
