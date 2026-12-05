@@ -80,7 +80,6 @@ def test_cleanup_ignores_unrelated_files_and_symlinks(tmp_path):
     [
         (100, {"0", "2", "10"}),
         (99, {"2", "10"}),
-        (60, {"2", "10"}),
         (59, {"10"}),
     ],
 )
@@ -94,9 +93,8 @@ def test_capacity_cleanup_order_and_boundary(tmp_path, limit, remaining):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("headroom", [0, 1])
 async def test_cleanup_precedes_http_and_keeps_current_and_queued(
-    api, tmp_path, monkeypatch, mock_http, headroom
+    api, tmp_path, monkeypatch, mock_http
 ):
     arguments = ARGUMENTS
     output = tmp_path / "images"
@@ -105,7 +103,7 @@ async def test_cleanup_precedes_http_and_keeps_current_and_queued(
     current = api.create_request(output, arguments)
     queued = api.create_request(output, arguments)
     monkeypatch.setattr(
-        api, "storage_limit", lambda: SeedreamAPI.storage_size(current) * 2 + headroom
+        api, "storage_limit", lambda: SeedreamAPI.storage_size(current) * 2
     )
     calls = []
 

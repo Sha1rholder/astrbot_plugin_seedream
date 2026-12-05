@@ -1,4 +1,4 @@
-"""Expose instruction and generation tools backed by the shared image service."""
+"""Expose native AstrBot tools backed by the shared Seedream service."""
 
 from __future__ import annotations
 
@@ -6,89 +6,32 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from astrbot.api import FunctionTool
-from astrbot.api.event import AstrMessageEvent
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.astr_agent_context import AstrAgentContext
 
-from .generate import INPUT_SCHEMA, ImageGenerationError
+from .generate import TOOL_SCHEMAS
 
 if TYPE_CHECKING:
     from .service import ImageService
 
-INSTRUCTIONS_TOOL_DESCRIPTION = "Use `get_seedream_image_generate_instructions` to learn how to generate or edit an image with Seedream 5.5."
 
+class SeedreamImageTool(FunctionTool[AstrAgentContext]):
+    """Submit a generation or edit request using its native tool description."""
 
-class InstructionsTool(FunctionTool[AstrAgentContext]):
-    """Provide Seedream instructions and available image references."""
-
-    def __init__(self, service: ImageService) -> None:
-        """Register the Seedream instructions tool.
+    def __init__(self, service: ImageService, name: str) -> None:
+        """Register a Seedream tool with its Markdown description and schema.
 
         Args:
-            service: Service providing access checks and reference discovery.
+            service: Service handling admission, image generation and delivery.
+            name: Name of the tool and of its Markdown file without the suffix.
         """
+        description = Path(__file__).with_name(f"{name}.md").read_text(encoding="utf-8")
         super().__init__(
-            name="get_seedream_image_generate_instructions",
-            description=INSTRUCTIONS_TOOL_DESCRIPTION,
-            parameters={
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-        )
-        self.service = service
-        self.guide = (
-            Path(__file__).with_name("instructions.md").read_text(encoding="utf-8")
-        )
-
-    def instructions(self, event: AstrMessageEvent) -> str:
-        """Check credentials and append archive location and attachment indices.
-
-        Args:
-            event: Message supplying the available reference images.
-
-        Returns:
-            Instructions or a missing-credential explanation.
-        """
-        try:
-            self.service.api.require_api_key()
-        except ImageGenerationError as exc:
-            return str(exc)
-        images = self.service.reference_images(event)
-        available = ", ".join(str(i) for i in range(len(images))) or "none"
-        return (
-            f"{self.guide}\n\nImage archive directory on the AstrBot host: {self.service.output_dir.resolve()}"
-            f"\nAvailable reference image indices for this message: {available}"
-        )
-
-    async def call(
-        self, context: ContextWrapper[AstrAgentContext], **_kwargs: Any
-    ) -> str:
-        """Return instructions after the service checks access.
-
-        Args:
-            context: Agent context containing the original message.
-            **_kwargs: Unused arguments supplied by the tool executor.
-
-        Returns:
-            The guide or a configuration or access error.
-        """
-        return self.service.instructions(context.context.event)
-
-
-class GenerateImageTool(FunctionTool[AstrAgentContext]):
-    """Submit one Seedream image request through the plugin service."""
-
-    def __init__(self, service: ImageService) -> None:
-        """Register the generation tool.
-
-        Args:
-            service: Service handling admission, generation and delivery.
-        """
-        super().__init__(
-            name="seedream_image_generate",
-            description="Generate or edit one PNG image using Seedream 5.5. Read get_seedream_image_generate_instructions before use.",
-            parameters=INPUT_SCHEMA,
+            name=name,
+            description=description.strip().replace(
+                "{{ARCHIVE_DIR}}", str(service.output_dir.resolve())
+            ),
+            parameters=TOOL_SCHEMAS[name],
         )
         self.service = service
 
@@ -99,7 +42,7 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
 
         Args:
             context: AstrBot agent context containing the original message.
-            **kwargs: Generation arguments supplied by the agent.
+            **kwargs: Image arguments supplied by the agent.
 
         Returns:
             Transmission acknowledgement or a pre-submission error.
@@ -109,4 +52,5 @@ class GenerateImageTool(FunctionTool[AstrAgentContext]):
             context.context.event,
             kwargs,
             agent_session_id=session.session_id if session is not None else None,
+            tool_name=self.name,
         )

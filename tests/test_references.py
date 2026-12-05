@@ -1,4 +1,4 @@
-"""Exercise local references through both API request and archive formats."""
+"""Verify reference selection, upload order and pre-submission errors."""
 
 import asyncio
 import base64
@@ -71,8 +71,10 @@ async def test_mixed_reference_order_and_snapshot(
     mock_http,
     finish_turn,
 ):
+    """Keep local snapshots and signed URLs in the requested order."""
     from astrbot.api.message_components import Image, Reply
 
+    url = "https://cdn.example.com/output?x-signature=a%2Fb%2Bc&x-expires=123"
     path = tmp_path / f"参考 图{suffix}"
     raw = image_bytes(format_name)
     path.write_bytes(raw)
@@ -95,10 +97,12 @@ async def test_mixed_reference_order_and_snapshot(
     def respond(request):
         requests.append(request)
         if request.method == "GET":
+            assert str(request.url) == "https://cdn.invalid/image"
             return httpx.Response(200, content=png)
         body = json.loads(request.content)
         assert body["image"] == [
             f"data:{mime};base64,{base64.b64encode(raw).decode()}",
+            url,
             f"data:image/png;base64,{base64.b64encode(png).decode()}",
             f"data:image/webp;base64,{base64.b64encode(webp).decode()}",
         ]
@@ -108,58 +112,19 @@ async def test_mixed_reference_order_and_snapshot(
         )
 
     mock_http(service.api, respond)
-    arguments = {**ARGUMENTS, "reference_images": [str(path), 1, 0]}
+    arguments = {**ARGUMENTS, "reference_images": [str(path), url, 1, 0]}
     async with service._generation_lock:
         task = asyncio.create_task(service.generate(event, arguments))
         await asyncio.wait_for(loaded.wait(), 5)
         path.unlink()
     assert "Request sent successfully" in await asyncio.wait_for(task, 5)
     await finish_turn()
-    assert len(requests) == 2
+    assert [request.method for request in requests] == ["POST", "GET"]
     assert (
         yaml.safe_load((service.output_dir / "0/request.yaml").read_text())["request"]
         == arguments
     )
     assert (service.output_dir / "0/0.webp").is_file()
-
-
-async def test_https_references_preserve_signatures_and_mixed_order(
-    service, event, tmp_path, png, webp, mock_http, finish_turn
-):
-    """Forward signed URLs unchanged without fetching them on the bot host."""
-    from astrbot.api.message_components import Image
-
-    url = "https://cdn.example.com/output?x-signature=a%2Fb%2Bc&x-expires=123"
-    path = tmp_path / "local.png"
-    path.write_bytes(png)
-    event.get_messages.return_value = [Image.fromBytes(webp)]
-    requests = []
-
-    def respond(request):
-        requests.append(request)
-        if request.method == "GET":
-            assert str(request.url) == "https://cdn.invalid/result"
-            assert "authorization" not in request.headers
-            return httpx.Response(200, content=png)
-        assert json.loads(request.content)["image"] == [
-            url,
-            f"data:image/webp;base64,{base64.b64encode(webp).decode()}",
-            f"data:image/png;base64,{base64.b64encode(png).decode()}",
-        ]
-        return httpx.Response(
-            200, json={"data": [{"url": "https://cdn.invalid/result"}]}
-        )
-
-    mock_http(service.api, respond)
-    arguments = {**ARGUMENTS, "reference_images": [url, 0, str(path)]}
-    result = await service.generate(event, arguments)
-    assert "Request sent successfully" in result
-    await finish_turn()
-    assert len(requests) == 2
-    assert (
-        yaml.safe_load((service.output_dir / "0/request.yaml").read_text())["request"]
-        == arguments
-    )
 
 
 @pytest.mark.parametrize(

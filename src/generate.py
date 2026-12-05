@@ -28,6 +28,18 @@ REQUEST_SCHEMA: dict[str, Any] = json.loads(
 )
 INPUT_SCHEMA: dict[str, Any] = REQUEST_SCHEMA["$defs"]["request"]
 INPUT_VALIDATOR = jsonschema.Draft202012Validator(INPUT_SCHEMA)
+GENERATE_TOOL_NAME = "seedream_image_generate"
+EDIT_TOOL_NAME = "seedream_image_edit"
+GENERATE_SCHEMA = deepcopy(INPUT_SCHEMA)
+del GENERATE_SCHEMA["properties"]["reference_images"]
+EDIT_SCHEMA = deepcopy(INPUT_SCHEMA)
+EDIT_SCHEMA["required"].append("reference_images")
+EDIT_SCHEMA["properties"]["reference_images"]["minItems"] = 1
+TOOL_SCHEMAS = {GENERATE_TOOL_NAME: GENERATE_SCHEMA, EDIT_TOOL_NAME: EDIT_SCHEMA}
+TOOL_VALIDATORS = {
+    name: jsonschema.Draft202012Validator(schema)
+    for name, schema in TOOL_SCHEMAS.items()
+}
 DEFAULT_ENDPOINT = "https://ark.cn-beijing.volces.com/api/v3/images/generations"
 MAX_REFERENCE_BYTES = 30_000_000
 STORAGE_LOCK = threading.Lock()
@@ -73,12 +85,13 @@ class SeedreamAPI:
         return key
 
     def prepare(
-        self, arguments: dict[str, Any]
+        self, arguments: dict[str, Any], *, tool_name: str | None = None
     ) -> tuple[dict[str, Any], list[int | str]]:
         """Validate agent arguments and build the fixed Seedream payload.
 
         Args:
             arguments: Original tool arguments, without inferred defaults.
+            tool_name: Active tool contract, if preparing a tool call.
 
         Returns:
             The upstream body and ordered reference selectors.
@@ -86,9 +99,21 @@ class SeedreamAPI:
         Raises:
             ImageGenerationError: If the arguments violate the tool contract.
         """
+        validator = INPUT_VALIDATOR if tool_name is None else TOOL_VALIDATORS[tool_name]
         try:
-            INPUT_VALIDATOR.validate(arguments)
+            validator.validate(arguments)
         except jsonschema.ValidationError as exc:
+            if tool_name == GENERATE_TOOL_NAME and "reference_images" in arguments:
+                raise ImageGenerationError(
+                    f"Use {EDIT_TOOL_NAME} to work from reference_images. No API request was made."
+                ) from None
+            if tool_name == EDIT_TOOL_NAME and (
+                "reference_images" not in arguments or exc.validator == "minItems"
+            ):
+                raise ImageGenerationError(
+                    f"{EDIT_TOOL_NAME} requires at least one reference image in reference_images. "
+                    "Provide an attachment index, an absolute image path, or an accessible HTTPS image URL. No API request was made."
+                ) from None
             location = ".".join(map(str, exc.absolute_path)) or "arguments"
             raise ImageGenerationError(
                 f"Invalid image arguments: {location} violates the {exc.validator} constraint. Read the usage instructions."

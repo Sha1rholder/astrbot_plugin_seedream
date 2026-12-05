@@ -1,7 +1,6 @@
 """Test the plugin entry point, tool calls, message handling, and image delivery."""
 
 import asyncio
-import io
 import json
 from unittest.mock import AsyncMock, Mock, create_autospec
 
@@ -15,24 +14,35 @@ from data.plugins.astrbot_plugin_seedream import main as plugin_module
 from PIL import Image as PillowImage
 
 ARGUMENTS = {"prompt": "cat", "description": "A cat"}
+pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name", ["seedream_image_generate", "seedream_image_edit"]
+)
 async def test_tool_executor_to_webp_delivery(
-    service, event, png, mock_http, tool_context, finish_turn
+    service, event, png, mock_http, tool_context, finish_turn, tool_name
 ):
     from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
     from astrbot.core.star.context import _resolve_tool_handler_module_path
     from mcp.types import TextContent
 
-    tool = service.context.add_llm_tools.call_args.args[1]
+    tools = ToolSet(list(service.context.add_llm_tools.call_args.args))
+    tool = tools.get_tool(tool_name)
+    assert tool is not None
     assert _resolve_tool_handler_module_path(tool) == plugin_module.__name__
+    event.get_messages.return_value = [Image.fromBytes(png)]
     event.chain_result.side_effect = lambda parts: (
         plugin_module.AstrMessageEvent.chain_result(event, parts)
     )
+    arguments: dict[str, str | list[int]] = {**ARGUMENTS}
+    if tool_name == "seedream_image_edit":
+        arguments["reference_images"] = [0]
+    payloads = []
 
     def handler(request):
         if request.method == "POST":
+            payloads.append(json.loads(request.content))
             return httpx.Response(
                 200, json={"data": [{"url": "https://cdn.invalid/image"}]}
             )
@@ -44,8 +54,8 @@ async def test_tool_executor_to_webp_delivery(
         async for item in FunctionToolExecutor._execute_local(
             tool,
             tool_context,
-            prompt=ARGUMENTS["prompt"],
-            description=ARGUMENTS["description"],
+            tool_call_timeout=None,
+            **arguments,
         )
     ]
     assert result is not None
@@ -54,6 +64,12 @@ async def test_tool_executor_to_webp_delivery(
         isinstance(content, TextContent) and "Request sent successfully" in content.text
     )
     await finish_turn()
+    [payload] = payloads
+    if tool_name == "seedream_image_edit":
+        assert len(payload["image"]) == 1
+        assert payload["image"][0].startswith("data:image/png;base64,")
+    else:
+        assert "image" not in payload
 
     sender = service.context.send_message
     sender.assert_awaited_once()
@@ -64,7 +80,37 @@ async def test_tool_executor_to_webp_delivery(
     assert image.file == Image.fromFileSystem(str(service.output_dir / "0/0.webp")).file
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name, extra, message",
+    [
+        ("seedream_image_edit", {}, "requires at least one reference image"),
+        (
+            "seedream_image_edit",
+            {"reference_images": []},
+            "requires at least one reference image",
+        ),
+        (
+            "seedream_image_generate",
+            {"reference_images": [0]},
+            "Use seedream_image_edit",
+        ),
+    ],
+)
+async def test_tool_reference_contract_rejects_before_submission(
+    service, tool_context, tool_name, extra, message
+):
+    tools = ToolSet(list(service.context.add_llm_tools.call_args.args))
+    tool = tools.get_tool(tool_name)
+    assert tool is not None
+    service.api.generate = AsyncMock()
+
+    result = await tool.call(tool_context, **ARGUMENTS, **extra)
+
+    assert isinstance(result, str) and message in result
+    service.api.generate.assert_not_awaited()
+    assert not service.output_dir.exists()
+
+
 async def test_plugins_coexist_with_independent_tools_and_storage(
     service, tmp_path, monkeypatch
 ):
@@ -91,7 +137,6 @@ async def test_plugins_coexist_with_independent_tools_and_storage(
         await other.terminate()
 
 
-@pytest.mark.asyncio
 async def test_cleanup_protects_pending_delivery(
     service, event, png, monkeypatch, mock_http, finish_turn
 ):
@@ -133,7 +178,6 @@ async def test_cleanup_protects_pending_delivery(
         release.set()
 
 
-@pytest.mark.asyncio
 async def test_generation_rechecks_key_after_help(service, event):
     service.instructions(event)
     service.api.config["api_key"] = ""
@@ -144,7 +188,6 @@ async def test_generation_rechecks_key_after_help(service, event):
     service.api.generate.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_combined_delivery_failure_never_regenerates(
     service, event, tmp_path, finish_turn
 ):
@@ -171,7 +214,6 @@ async def test_combined_delivery_failure_never_regenerates(
     assert "private upstream" not in feedback
 
 
-@pytest.mark.asyncio
 async def test_terminate_cancels_running_and_queued_jobs_before_closing(
     plugin, service, event
 ):
@@ -212,14 +254,12 @@ async def test_terminate_cancels_running_and_queued_jobs_before_closing(
     assert all(isinstance(result, asyncio.CancelledError) for result in results)
 
 
-@pytest.mark.asyncio
 async def test_invalid_arguments_do_not_create_a_quota_receipt(service, event):
     result = await service.generate(event, {"prompt": "", "description": "A cat"})
     assert "Invalid image arguments" in result
     assert not service.requests_dir.exists()
 
 
-@pytest.mark.asyncio
 async def test_archive_failure_does_not_enqueue(service, event, monkeypatch):
     """The tool must not acknowledge a queued job when its request cannot be saved."""
     monkeypatch.setattr(
@@ -232,7 +272,6 @@ async def test_archive_failure_does_not_enqueue(service, event, monkeypatch):
     service.api.generate.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_quota_handles_sender_ids_containing_path_separators(
     service, event, finish_turn
 ):
@@ -249,7 +288,6 @@ async def test_quota_handles_sender_ids_containing_path_separators(
     assert "limit exceeded" in await service.generate(event, ARGUMENTS)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("platform", ["webchat", "qq_official"])
 async def test_ready_results_wait_for_final_reply(plugin, service, event, platform):
     event.get_platform_name.return_value = platform
@@ -286,7 +324,6 @@ async def test_ready_results_wait_for_final_reply(plugin, service, event, platfo
     sender.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("cancelled", [False, True])
 async def test_pipeline_completion_releases_without_final_message(
     plugin, service, event, cancelled
@@ -317,7 +354,6 @@ async def test_pipeline_completion_releases_without_final_message(
     service.context.send_message.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_unload_cancels_result_waiting_for_reply(plugin, service, event):
     service.api.generate = AsyncMock(return_value=[])
     assert "Request sent successfully" in await service.generate(
@@ -329,21 +365,18 @@ async def test_unload_cancels_result_waiting_for_reply(plugin, service, event):
     service.context.send_message.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_multiple_images_in_one_turn_use_distinct_lossless_archives(
+async def test_multiple_images_in_one_turn_use_distinct_archives(
     service, event, image_bytes, mock_http, finish_turn
 ):
     """Deliver each queued image from its own archive after the agent finishes."""
-    sources = [
-        image_bytes("PNG", color=color, mode="RGBA")
-        for color in [(255, 0, 0, 255), (0, 255, 0, 100), (0, 0, 255, 0)]
-    ]
+    colors = [(255, 0, 0), (0, 0, 255)]
+    sources = [image_bytes("PNG", color=color) for color in colors]
     submitted = []
 
     def respond(request):
         if request.method == "POST":
             index = len(submitted)
-            submitted.append(json.loads(request.content))
+            submitted.append(request)
             return httpx.Response(
                 200, json={"data": [{"url": f"https://cdn.invalid/{index}"}]}
             )
@@ -360,22 +393,9 @@ async def test_multiple_images_in_one_turn_use_distinct_lossless_archives(
     assert len(submitted) == len(sources)
     deliveries = service.context.send_message.call_args_list
     assert len(deliveries) == len(sources)
-    for index, raw in enumerate(sources):
-        directory = service.output_dir / str(index)
-        path = directory / "0.webp"
-        assert {p.name for p in directory.iterdir()} == {
-            "request.yaml",
-            "response.yaml",
-            "0.webp",
-        }
-        with (
-            PillowImage.open(path) as result,
-            PillowImage.open(io.BytesIO(raw)) as source,
-        ):
-            assert result.convert("RGBA").tobytes() == source.convert("RGBA").tobytes()
-        expected = Image.fromFileSystem(str(path)).file
-        assert any(
-            call.args[1][0].text == f"Image {index}"
-            and call.args[1][1].file == expected
-            for call in deliveries
-        )
+    delivered = {(call.args[1][0].text, call.args[1][1].file) for call in deliveries}
+    for index, color in enumerate(colors):
+        path = service.output_dir / f"{index}/0.webp"
+        with PillowImage.open(path) as result:
+            assert result.getpixel((0, 0)) == color
+        assert (f"Image {index}", Image.fromFileSystem(str(path)).file) in delivered

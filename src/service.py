@@ -16,9 +16,15 @@ from astrbot.api.message_components import Plain, Reply
 from astrbot.api.star import Context
 from astrbot.core.agent.input import PlainInput
 
-from .generate import MAX_REFERENCE_BYTES, ImageGenerationError, SeedreamAPI
+from .generate import (
+    EDIT_TOOL_NAME,
+    GENERATE_TOOL_NAME,
+    MAX_REFERENCE_BYTES,
+    ImageGenerationError,
+    SeedreamAPI,
+)
 from .history import RequestHistory
-from .tools import GenerateImageTool, InstructionsTool
+from .tools import SeedreamImageTool
 
 PRIVATE_CHAT_RESTRICTION = (
     "Non-admin users are currently only allowed to generate images in group chats."
@@ -45,9 +51,6 @@ class ImageService:
         """
         self.context = context
         self.api = api
-        self.instructions_tool = InstructionsTool(self)
-        generation_tool = GenerateImageTool(self)
-
         self.logger = logger
         self.output_dir = data_dir / "images"
         self.requests_dir = data_dir / "requests"
@@ -61,7 +64,11 @@ class ImageService:
         )
         self._agent_finished: WeakSet[AstrMessageEvent] = WeakSet()
         self._stopping = False
-        context.add_llm_tools(self.instructions_tool, generation_tool)
+        self.tools = (
+            SeedreamImageTool(self, GENERATE_TOOL_NAME),
+            SeedreamImageTool(self, EDIT_TOOL_NAME),
+        )
+        context.add_llm_tools(*self.tools)
 
     @staticmethod
     def reference_images(event: AstrMessageEvent) -> list[MessageImage]:
@@ -71,7 +78,7 @@ class ImageService:
             event: The message supplying reference images.
 
         Returns:
-            Images in the stable order used by both tools.
+            Images in attachment index order.
         """
         components = event.get_messages()
         images = [part for part in components if isinstance(part, MessageImage)]
@@ -97,7 +104,16 @@ class ImageService:
             and not event.is_admin()
         ):
             return PRIVATE_CHAT_RESTRICTION
-        return self.instructions_tool.instructions(event)
+        try:
+            self.api.require_api_key()
+        except ImageGenerationError as exc:
+            return str(exc)
+        available = ", ".join(str(i) for i in range(len(self.reference_images(event))))
+        descriptions = "\n\n".join(tool.description for tool in self.tools)
+        return (
+            f"{descriptions}\n\n"
+            f"Available reference image indices for this message: {available or 'none'}"
+        )
 
     @staticmethod
     def _local_reference(value: str) -> MessageImage:
@@ -175,6 +191,8 @@ class ImageService:
         event: AstrMessageEvent,
         arguments: dict[str, Any],
         agent_session_id: str | None = None,
+        *,
+        tool_name: str | None = None,
     ) -> str:
         """Wait for request transmission or failure, then continue in the background.
 
@@ -182,6 +200,7 @@ class ImageService:
             event: Original message and destination for the background result.
             arguments: Model arguments to validate and snapshot before enqueueing.
             agent_session_id: Original agent conversation for delayed feedback.
+            tool_name: Active tool contract, if called by an agent tool.
 
         Returns:
             A transmission acknowledgement or an error before submission.
@@ -197,10 +216,10 @@ class ImageService:
             return "Seedream plugin is shutting down. No image task was queued."
         arguments = deepcopy(arguments)
         try:
-            payload, reference_inputs = api.prepare(arguments)
+            payload, reference_inputs = api.prepare(arguments, tool_name=tool_name)
         except ImageGenerationError as exc:
             return str(exc)
-        references = self.reference_images(event)
+        references = self.reference_images(event) if reference_inputs else []
         origin = event.unified_msg_origin
         # Reserve and enqueue in the same order; protect archives until delivery.
         async with self._enqueue_lock:
@@ -234,7 +253,12 @@ class ImageService:
                 isinstance(item, int) and item >= len(references)
                 for item in reference_inputs
             ):
-                return f"Reference image index does not exist. No API request was made. Call {self.instructions_tool.name} for available indices, correct the arguments, then call the generation tool again."
+                available = ", ".join(str(i) for i in range(len(references))) or "none"
+                return (
+                    f"Reference image index does not exist. Available indices: {available}. "
+                    "Use a listed index, the image's absolute path, or its HTTPS URL. "
+                    "No API request was made."
+                )
             selected: list[tuple[int, MessageImage | str]] = []
             for position, item in enumerate(reference_inputs):
                 if isinstance(item, int):

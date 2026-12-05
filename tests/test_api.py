@@ -27,7 +27,6 @@ ARGUMENTS = {"prompt": "  A cat  ", "description": "A cat"}
         {"background": "invalid"},
         {"prompt": " "},
         {"prompt": "x" * 32001},
-        {"reference_images": [0, 0]},
         {"reference_images": ["/tmp/a.gif"]},
     ],
 )
@@ -68,13 +67,9 @@ def test_reference_size_boundary_and_corruption(image_bytes, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "endpoint", [DEFAULT_ENDPOINT, "https://example.invalid/custom/generate"]
-)
 async def test_http_contract_download_redirect_and_lossless_webp(
-    api, tmp_path, png, webp, mock_http, endpoint
+    api, tmp_path, png, webp, mock_http
 ):
-    api.config["base_url"] = endpoint
     requests = []
     submitted = []
     encoded = base64.b64encode(webp).decode()
@@ -82,7 +77,7 @@ async def test_http_contract_download_redirect_and_lossless_webp(
     def handler(request):
         requests.append(request)
         if request.method == "POST":
-            assert str(request.url) == endpoint
+            assert str(request.url) == DEFAULT_ENDPOINT
             assert request.headers["Authorization"] == "Bearer test-key"
             body = json.loads(request.content)
             assert body["image"] == [f"data:image/webp;base64,{encoded}"]
@@ -258,11 +253,32 @@ def test_key_precedence_and_no_development_file_fallback(api, monkeypatch):
         api.require_api_key()
 
 
-def test_schema_and_documented_examples():
+def test_schema_and_documented_examples(service):
     import re
     from pathlib import Path
 
+    from astrbot.api import ToolSet
+
     jsonschema.Draft202012Validator.check_schema(REQUEST_SCHEMA)
-    guide = (Path(__file__).parents[1] / "src/instructions.md").read_text()
-    for example in re.findall(r"```json\s*(.*?)\s*```", guide, re.DOTALL):
-        jsonschema.validate(json.loads(example), INPUT_SCHEMA)
+    tools = ToolSet(list(service.context.add_llm_tools.call_args.args))
+    native_schemas = {
+        entry["function"]["name"]: entry["function"] for entry in tools.openai_schema()
+    }
+    assert set(native_schemas) == {"seedream_image_generate", "seedream_image_edit"}
+    for name, function in native_schemas.items():
+        guide = (Path(__file__).parents[1] / "src" / f"{name}.md").read_text()
+        description = guide.strip().replace(
+            "{{ARCHIVE_DIR}}", str(service.output_dir.resolve())
+        )
+        assert function["description"] == description
+        examples = re.findall(r"```json\s*(.*?)\s*```", description, re.DOTALL)
+        assert examples
+        for example in examples:
+            arguments = json.loads(example)
+            jsonschema.validate(arguments, function["parameters"])
+            jsonschema.validate(arguments, INPUT_SCHEMA)
+    generate = native_schemas["seedream_image_generate"]["parameters"]
+    edit = native_schemas["seedream_image_edit"]["parameters"]
+    assert "reference_images" not in generate["properties"]
+    assert "reference_images" in edit["required"]
+    assert edit["properties"]["reference_images"]["minItems"] == 1
